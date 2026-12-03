@@ -1,0 +1,17 @@
+## Interface: 16001
+## Title: |cffaad372Pet Ability Monitor|r
+## Notes: Hunter pet Growl/stance tracker.
+## Author: SultonMRP
+## Version: 1.0.0
+## IconTexture: 457329
+## SavedVariablesPerCharacter: PetAbilityMonitorDB
+## OptionalDeps: LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0
+## X-Category: Hunter
+## X-Compatible-With: forever
+
+Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+Libs\LibDataBroker-1.1\LibDataBroker-1.1.lua
+Libs\LibDBIcon-1.0\LibDBIcon-1.0.lua
+PetAbilityMonitor_data.lua
+PetAbilityMonitor.lua
