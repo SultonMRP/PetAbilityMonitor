@@ -18,8 +18,8 @@ local STANCE_TEX = {
 }
 local LEARN_SOUND = 1133997
 local EXT_LEARNED_KIND = "ext"
-local EXT_LEARNED_FILE = "Interface\\AddOns\\" .. ADDON .. "\\learned.ogg"
-local EXT_LEARNED_FILE_FWD = "Interface/AddOns/" .. ADDON .. "/learned.ogg"
+local EXT_LEARNED_FILE = "Interface\\AddOns\\" .. ADDON .. "\\Media\\learned.ogg"
+local EXT_LEARNED_FILE_FWD = "Interface/AddOns/" .. ADDON .. "/Media/learned.ogg"
 -- nil = not probed. GetFileIDFromPath misses loose addon .ogg; Lueur uses PlaySoundFile.
 local extLearnedKnown
 
@@ -123,44 +123,6 @@ local PET_ABILITY_NAMES = {
 	["web"] = true,
 }
 
-local OPT_NAV_CATALOG = {
-	{ id = "look", title = "Pet status icons", blurb = "Growl and stance icons. Show or hide, fade, and size." },
-	{ id = "sound", title = "Sound", blurb = "Learn ping. Checkbox on plays the selected list item." },
-	{ id = "popup", title = "Pop-up", blurb = "Learn toast. Scale resizes from center." },
-	{ id = "stance", title = "Stance", blurb = "Aggro Check when a pet comes out on Assist, and the Assist tooltip." },
-	{ id = "macros", title = "Macros", blurb = "Character macro to toggle Growl autocast. Bind it yourself." },
-}
-
-local function OptNavKnown(id)
-	for i = 1, #OPT_NAV_CATALOG do
-		if OPT_NAV_CATALOG[i].id == id then
-			return OPT_NAV_CATALOG[i]
-		end
-	end
-end
-
-local function NormalizeOptNavOrder(sv)
-	local have, out = {}, {}
-	if type(sv.optNavOrder) == "table" then
-		for i = 1, #sv.optNavOrder do
-			local id = sv.optNavOrder[i]
-			if type(id) == "string" and OptNavKnown(id) and not have[id] then
-				out[#out + 1] = id
-				have[id] = true
-			end
-		end
-	end
-	for i = 1, #OPT_NAV_CATALOG do
-		local id = OPT_NAV_CATALOG[i].id
-		if not have[id] then
-			out[#out + 1] = id
-			have[id] = true
-		end
-	end
-	sv.optNavOrder = out
-	return out
-end
-
 local defaults = {
 	enabled = true,
 	unlocked = false,
@@ -171,16 +133,22 @@ local defaults = {
 	learnPopup = true,
 	popupScale = 1,
 	aggroCheck = false,
+	threatWatch = false,
+	threatWatchHideGroup = true,
+	threatShowPlayer = false,
+	threatAlertSound = true,
+	threatAlertExt = false,
+	threatAlpha = 1,
 	hideAssistLie = false,
 	clientNamesAggressive = false,
 	pos = { x = -178, y = 0 },
 	minimapIcon = { hide = false },
-	optNavOrder = { "look", "sound", "popup", "stance", "macros" },
+	optNavOrder = { "look", "sound", "popup", "stance", "threat", "macros" },
 }
 
 local db
 local hunter = false
-local holder, growlIcon, stanceIcon, minimapPlugin, settingsCategory, learnPopupFrame
+local holder, growlIcon, stanceIcon, minimapPlugin, learnPopupFrame
 local aggroCheckPanel, aggroSwitchBtn, pendingAggroCheck, aggroIgnoreOuting
 local CheckAggroStance
 local syncSettleAt = 0
@@ -193,7 +161,6 @@ local petFrameWatchTicker
 local petFrameWatchHooked
 local petFrameSeenOpen
 local watchedPetFrames = {}
-local alphaWrap, scaleWrap, popupScaleWrap, assistLieCheck, assistLieCheckLabel, growlToggleBtn, showIconsCheck
 local pendingGrowlMacroSync, lastGrowlMacroSig, growlScanGen
 local GROWL_MACRO_NAME = "Growl Toggle"
 local GROWL_MACRO_ICON = 132270
@@ -303,6 +270,30 @@ local function EnsureDB()
 			sv.aggroCheck = defaults.aggroCheck
 		end
 	end
+	if type(sv.threatWatch) ~= "boolean" then
+		sv.threatWatch = defaults.threatWatch
+	end
+	if type(sv.threatWatchHideGroup) ~= "boolean" then
+		sv.threatWatchHideGroup = defaults.threatWatchHideGroup
+	end
+	if type(sv.threatShowPlayer) ~= "boolean" then
+		sv.threatShowPlayer = defaults.threatShowPlayer
+	end
+	if type(sv.threatAlertSound) ~= "boolean" then
+		sv.threatAlertSound = defaults.threatAlertSound
+	end
+	if type(sv.threatAlertExt) ~= "boolean" then
+		sv.threatAlertExt = defaults.threatAlertExt
+	end
+	if type(sv.threatAlpha) ~= "number" then
+		sv.threatAlpha = defaults.threatAlpha
+	end
+	if sv.threatAlpha < 0.2 then
+		sv.threatAlpha = 0.2
+	end
+	if sv.threatAlpha > 1 then
+		sv.threatAlpha = 1
+	end
 	if type(sv.hideAssistLie) ~= "boolean" then
 		sv.hideAssistLie = defaults.hideAssistLie
 	end
@@ -312,10 +303,14 @@ local function EnsureDB()
 	if type(sv.minimapIcon) ~= "table" then
 		sv.minimapIcon = { hide = false }
 	end
-	NormalizeOptNavOrder(sv)
+	if ns.NormalizeOptNavOrder then
+		ns.NormalizeOptNavOrder(sv)
+	end
 	db = sv
 	return sv
 end
+ns.EnsureDB = EnsureDB
+ns.defaults = defaults
 
 local function Print(msg)
 	DEFAULT_CHAT_FRAME:AddMessage("|cffaad372Pet Ability Monitor|r: " .. msg)
@@ -514,8 +509,8 @@ local function MarkClientNamesAggressive()
 		return
 	end
 	db.clientNamesAggressive = true
-	if assistLieCheck and assistLieCheck.Refresh then
-		assistLieCheck:Refresh()
+	if ns.opt and ns.opt.assistLieCheck and ns.opt.assistLieCheck.Refresh then
+		ns.opt.assistLieCheck:Refresh()
 	end
 end
 
@@ -1191,20 +1186,86 @@ end
 -- Panel CENTER UIParent 0,80 size 320x108; Switch BOTTOMLEFT = that + (14, 12).
 local AGGRO_SWITCH_OX, AGGRO_SWITCH_OY = -146, 38
 
+local function TintAggroSwitch(enabled)
+	local btn = aggroSwitchBtn
+	if not btn then
+		return
+	end
+	local function paint(obj)
+		if type(obj) ~= "table" then
+			return
+		end
+		if obj.SetDesaturated then
+			pcall(obj.SetDesaturated, obj, not enabled)
+		end
+	end
+	paint(btn)
+	if btn.GetRegions then
+		local regions = { btn:GetRegions() }
+		for i = 1, #regions do
+			paint(regions[i])
+		end
+	end
+	local fs = btn.GetFontString and btn:GetFontString()
+	if fs and fs.SetTextColor then
+		if enabled then
+			fs:SetTextColor(1, 0.82, 0)
+		else
+			fs:SetTextColor(0.5, 0.5, 0.5)
+		end
+	end
+end
+
+local function SetAggroIgnoreEnabled(on)
+	local ignore = _G.PAMAggroIgnoreButton
+	if not ignore then
+		return
+	end
+	if on then
+		if ignore.Enable then
+			ignore:Enable()
+		end
+	elseif ignore.Disable then
+		ignore:Disable()
+	end
+end
+
 local function SetAggroSwitchChrome(visible)
 	local btn = aggroSwitchBtn
 	if not btn then
 		return
 	end
+	TintAggroSwitch(visible)
 	btn:SetAlpha(visible and 1 or 0)
 	if btn.SetMouseClickThrough then
 		btn:SetMouseClickThrough(not visible)
 	end
+	SetAggroIgnoreEnabled(visible)
+	-- Enable even in combat so an OOC Disable does not stick. Skip Disable in lockdown.
+	if visible and btn.Enable then
+		btn:Enable()
+	end
 	if FrameCombatLocked(btn) then
 		return
 	end
+	-- Invisible Switch still sits at screen center; shrink the hit box so loot/skin
+	-- Shift+RightClick does not land on it (that /click'd Defensive with Shift = pickup).
+	if btn.SetHitRectInsets then
+		if visible then
+			btn:SetHitRectInsets(0, 0, 0, 0)
+		else
+			btn:SetHitRectInsets(200, 200, 200, 200)
+		end
+	end
 	btn:Show()
 	btn:EnableMouse(true)
+	if visible then
+		if btn.Enable then
+			btn:Enable()
+		end
+	elseif btn.Disable then
+		btn:Disable()
+	end
 end
 
 local function HideAggroCheck()
@@ -1285,9 +1346,20 @@ local function EnsureAggroCheck()
 	if btn.SetText then
 		btn:SetText("Switch")
 	end
-	btn:RegisterForClicks("AnyDown")
+	btn:RegisterForClicks("LeftButtonDown")
+	if btn.SetPassThroughButtons then
+		pcall(btn.SetPassThroughButtons, btn, "RightButton", "MiddleButton")
+	end
 	btn:SetAttribute("type", "macro")
-	btn:SetAttribute("macrotext", "/click [pet] PetActionButton9")
+	btn:SetAttribute("type1", "macro")
+	btn:SetAttribute("macrotext", "/click [nomod,pet] PetActionButton9")
+	btn:SetAttribute("macrotext1", "/click [nomod,pet] PetActionButton9")
+	btn:SetAttribute("shift-type1", "macro")
+	btn:SetAttribute("shift-macrotext1", "")
+	btn:SetAttribute("alt-type1", "macro")
+	btn:SetAttribute("alt-macrotext1", "")
+	btn:SetAttribute("ctrl-type1", "macro")
+	btn:SetAttribute("ctrl-macrotext1", "")
 	if btn.SetAttribute then
 		btn:SetAttribute("_onstate-pampet", [[
 			if newstate == "1" then
@@ -1329,8 +1401,11 @@ local function ArmAggroSwitch(slot)
 		return
 	end
 	slot = tonumber(slot) or 9
+	local body = "/click [nomod,pet] PetActionButton" .. slot
 	aggroSwitchBtn:SetAttribute("type", "macro")
-	aggroSwitchBtn:SetAttribute("macrotext", "/click [pet] PetActionButton" .. slot)
+	aggroSwitchBtn:SetAttribute("type1", "macro")
+	aggroSwitchBtn:SetAttribute("macrotext", body)
+	aggroSwitchBtn:SetAttribute("macrotext1", body)
 end
 
 CheckAggroStance = function()
@@ -1669,36 +1744,9 @@ local function SaveHolderCenter()
 	_G.PetAbilityMonitorDB = db
 end
 
-local function SetSliderUsable(wrap, usable)
-	if not wrap or not wrap.slider then
-		return
-	end
-	local s = wrap.slider
-	if usable then
-		if s.Enable then
-			s:Enable()
-		end
-		s:EnableMouse(true)
-	else
-		if s.Disable then
-			s:Disable()
-		end
-		s:EnableMouse(false)
-	end
-end
-
 local function SetLayoutControlsLocked(locked)
-	SetSliderUsable(alphaWrap, not locked)
-	SetSliderUsable(scaleWrap, not locked)
-	SetSliderUsable(popupScaleWrap, not locked)
-	if growlToggleBtn then
-		if locked then
-			if growlToggleBtn.Disable then
-				growlToggleBtn:Disable()
-			end
-		elseif growlToggleBtn.Enable then
-			growlToggleBtn:Enable()
-		end
+	if ns.LockOptionControls then
+		ns.LockOptionControls(locked)
 	end
 end
 
@@ -1809,8 +1857,8 @@ end
 
 local function Refresh()
 	EnsureDB()
-	if assistLieCheck and assistLieCheck.Refresh then
-		assistLieCheck:Refresh()
+	if ns.opt and ns.opt.assistLieCheck and ns.opt.assistLieCheck.Refresh then
+		ns.opt.assistLieCheck:Refresh()
 	end
 	if not growlIcon then
 		return
@@ -1853,6 +1901,9 @@ local function Refresh()
 	stanceIcon.icon:SetTexture(STANCE_TEX[FindPetStance()] or STANCE_TEX.defensive)
 	stanceIcon.icon:SetDesaturated(false)
 	stanceIcon.icon:SetVertexColor(1, 1, 1)
+	if ns.ThreatRefresh then
+		ns.ThreatRefresh()
+	end
 end
 
 local function SetEnabled(on)
@@ -1860,8 +1911,8 @@ local function SetEnabled(on)
 	db.enabled = on and true or false
 	EnsureFrames()
 	Refresh()
-	if showIconsCheck and showIconsCheck.Refresh then
-		showIconsCheck:Refresh()
+	if ns.RefreshOptionControls then
+		ns.RefreshOptionControls()
 	end
 end
 
@@ -1891,8 +1942,8 @@ local function OpenOptions()
 		Print("Leave combat to open options.")
 		return
 	end
-	if settingsCategory and Settings and Settings.OpenToCategory then
-		pcall(Settings.OpenToCategory, settingsCategory:GetID())
+	if ns.settingsCategory and Settings and Settings.OpenToCategory then
+		pcall(Settings.OpenToCategory, ns.settingsCategory:GetID())
 	end
 end
 
@@ -1942,644 +1993,22 @@ local function SetupMinimap()
 	FitMinimapIcon(icon.GetMinimapButton and icon:GetMinimapButton("PetAbilityMonitor"))
 end
 
-local function BuildOptions()
-	if settingsCategory then
-		return
-	end
-	if not (Settings and Settings.RegisterCanvasLayoutCategory) then
-		return
-	end
-	local panel = CreateFrame("Frame")
-	panel.name = "Pet Ability Monitor"
-	local RefreshOptionControls
-	panel:SetScript("OnShow", function()
-		if RefreshOptionControls then
-			RefreshOptionControls()
-		end
-	end)
-	panel:SetScript("OnHide", function()
-		EndLearnPopupPreview()
-	end)
-	local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-	title:SetPoint("TOPLEFT", 16, -16)
-	title:SetText("Pet Ability Monitor")
-	local sub = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
-	sub:SetPoint("RIGHT", panel, "RIGHT", -16, 0)
-	sub:SetJustifyH("LEFT")
-	sub:SetText("Growl and stance icons (visual, click-through).")
-
-	local sliderSeq = 0
-	local function MakeSlider(parent, label, minV, maxV, step, getter, setter)
-		local wrap = CreateFrame("Frame", nil, parent)
-		wrap:SetSize(280, 44)
-		sliderSeq = sliderSeq + 1
-		local name = "PAMOptSlider" .. sliderSeq
-		local s = CreateFrame("Slider", name, wrap, "OptionsSliderTemplate")
-		if not s or not s.SetMinMaxValues then
-			s = CreateFrame("Slider", name, wrap, "UISliderTemplate")
-		end
-		s:SetPoint("TOPLEFT", wrap, "TOPLEFT", 0, -16)
-		s:SetWidth(220)
-		s:SetMinMaxValues(minV, maxV)
-		s:SetValueStep(step or 0.05)
-		if s.SetObeyStepOnDrag then
-			s:SetObeyStepOnDrag(true)
-		end
-		local cap = _G[name .. "Text"] or s.Text
-		if not cap then
-			cap = wrap:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		end
-		cap:ClearAllPoints()
-		cap:SetPoint("BOTTOMLEFT", s, "TOPLEFT", 0, 2)
-		cap:SetJustifyH("LEFT")
-		cap:SetText(label)
-		local low = _G[name .. "Low"]
-		local high = _G[name .. "High"]
-		if low then
-			low:SetText(string.format("%.0f%%", minV * 100))
-		end
-		if high then
-			high:SetText(string.format("%.0f%%", maxV * 100))
-		end
-		local val = wrap:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		val:SetPoint("TOP", s, "BOTTOM", 0, 0)
-		s:SetScript("OnValueChanged", function(self, value)
-			if self._silent then
-				return
-			end
-			if IsLockdown() then
-				local cur = getter()
-				if type(cur) == "number" then
-					self._silent = true
-					self:SetValue(cur)
-					self._silent = false
-				end
-				return
-			end
-			setter(value)
-			val:SetText(string.format("%.0f%%", value * 100))
-		end)
-		wrap.Refresh = function()
-			local v = getter()
-			if type(v) ~= "number" then
-				v = minV
-			end
-			s._silent = true
-			s:SetValue(minV)
-			s:SetValue(v)
-			s._silent = false
-			local thumb = s.Thumb or s.thumb or _G[name .. "Thumb"]
-			if thumb and thumb.Show then
-				thumb:Show()
-			end
-			val:SetText(string.format("%.0f%%", v * 100))
-			SetSliderUsable(wrap, not IsLockdown())
-		end
-		wrap:SetScript("OnShow", wrap.Refresh)
-		s:SetScript("OnSizeChanged", function()
-			wrap.Refresh()
-		end)
-		wrap.Refresh()
-		if C_Timer and C_Timer.After then
-			C_Timer.After(0, wrap.Refresh)
-		end
-		wrap.slider = s
-		wrap.title = cap
-		wrap.val = val
-		return wrap
-	end
-
-	local function SkinInset(frame)
-		if type(frame) ~= "table" or type(frame.SetBackdrop) ~= "function" then
-			return
-		end
-		pcall(frame.SetBackdrop, frame, {
-			bgFile = "Interface\\Buttons\\WHITE8X8",
-			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-			tile = true,
-			tileSize = 8,
-			edgeSize = 12,
-			insets = { left = 3, right = 3, top = 3, bottom = 3 },
-		})
-		if frame.SetBackdropColor then
-			pcall(frame.SetBackdropColor, frame, 0, 0, 0, 0.35)
-		end
-		if frame.SetBackdropBorderColor then
-			pcall(frame.SetBackdropBorderColor, frame, 0.4, 0.4, 0.4, 1)
-		end
-	end
-
-	local split = CreateFrame("Frame", "PetAbilityMonitorOptSplit", panel)
-	split:SetPoint("TOPLEFT", sub, "BOTTOMLEFT", 0, -12)
-	split:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -16, 16)
-
-	local nav = CreateFrame("Frame", "PetAbilityMonitorOptNav", split, "BackdropTemplate")
-	nav:SetPoint("TOPLEFT", split, "TOPLEFT", 0, 0)
-	nav:SetPoint("BOTTOMLEFT", split, "BOTTOMLEFT", 0, 0)
-	nav:SetWidth(200)
-	SkinInset(nav)
-
-	local bodyHost = CreateFrame("Frame", "PetAbilityMonitorOptBody", split, "BackdropTemplate")
-	bodyHost:SetPoint("TOPLEFT", nav, "TOPRIGHT", 8, 0)
-	bodyHost:SetPoint("BOTTOMRIGHT", split, "BOTTOMRIGHT", 0, 0)
-	SkinInset(bodyHost)
-
-	EnsureDB()
-	local groups = {}
-	for i = 1, #db.optNavOrder do
-		local spec = OptNavKnown(db.optNavOrder[i])
-		if spec then
-			groups[#groups + 1] = spec
-		end
-	end
-	local bodiesById, navBtns = {}, {}
-	local function SelectPane(i)
-		for n = 1, #groups do
-			local spec = groups[n]
-			local body = spec and bodiesById[spec.id]
-			if body then
-				body:SetShown(n == i)
-			end
-			local b = navBtns[n]
-			if b and b.label then
-				if n == i then
-					b.label:SetTextColor(1, 1, 1)
-					if b.sel then
-						b.sel:Show()
-					end
-				else
-					b.label:SetTextColor(1, 0.82, 0)
-					if b.sel then
-						b.sel:Hide()
-					end
-				end
-			end
-		end
-		if groups[i] and groups[i].id == "popup" then
-			PreviewLearnPopup()
-		else
-			EndLearnPopupPreview()
-		end
-		if RefreshOptionControls then
-			RefreshOptionControls()
-		end
-	end
-	local function LayoutNav()
-		for i = 1, #navBtns do
-			local btn = navBtns[i]
-			btn.pos = i
-			btn:ClearAllPoints()
-			if i == 1 then
-				btn:SetPoint("TOPLEFT", nav, "TOPLEFT", 6, -8)
-			else
-				btn:SetPoint("TOPLEFT", navBtns[i - 1], "BOTTOMLEFT", 0, -2)
-			end
-			btn:SetPoint("RIGHT", nav, "RIGHT", -6, 0)
-		end
-	end
-	local function SaveOptNavOrder()
-		EnsureDB()
-		local order = {}
-		for i = 1, #groups do
-			order[i] = groups[i].id
-		end
-		db.optNavOrder = order
-	end
-	local function MoveNav(i, dir)
-		local j = i + dir
-		if j < 1 or j > #groups then
-			return
-		end
-		groups[i], groups[j] = groups[j], groups[i]
-		navBtns[i], navBtns[j] = navBtns[j], navBtns[i]
-		SaveOptNavOrder()
-		LayoutNav()
-		SelectPane(j)
-	end
-	for i = 1, #groups do
-		local g = groups[i]
-		local btn = CreateFrame("Button", "PetAbilityMonitorOptNav" .. g.id, nav)
-		btn:SetHeight(22)
-		local sel = btn:CreateTexture(nil, "BACKGROUND")
-		sel:SetAllPoints()
-		sel:SetColorTexture(1, 1, 1, 0.12)
-		sel:Hide()
-		btn.sel = sel
-		local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-		fs:SetPoint("LEFT", btn, "LEFT", 6, 0)
-		fs:SetJustifyH("LEFT")
-		fs:SetText(g.title)
-		btn.label = fs
-		btn:SetScript("OnClick", function(self)
-			local pos = self.pos or 1
-			if IsShiftKeyDown and IsShiftKeyDown() then
-				MoveNav(pos, -1)
-				return
-			end
-			if IsAltKeyDown and IsAltKeyDown() then
-				MoveNav(pos, 1)
-				return
-			end
-			SelectPane(pos)
-		end)
-		btn:SetScript("OnEnter", function(self)
-			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:SetText(g.title, 1, 1, 1)
-			GameTooltip:AddLine("Shift-click: move up. Alt-click: move down. Order is saved; new pages append, removed pages drop.", nil, nil, nil, true)
-			GameTooltip:Show()
-		end)
-		btn:SetScript("OnLeave", GameTooltip_Hide)
-		navBtns[i] = btn
-
-		local body = CreateFrame("Frame", "PetAbilityMonitorOptPane" .. g.id, bodyHost)
-		body:SetAllPoints()
-		local head = body:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-		head:SetPoint("TOPLEFT", body, "TOPLEFT", 12, -12)
-		head:SetPoint("RIGHT", body, "RIGHT", -12, 0)
-		head:SetJustifyH("LEFT")
-		head:SetText(g.blurb)
-		body.heading = head
-		body:Hide()
-		bodiesById[g.id] = body
-	end
-	LayoutNav()
-	SelectPane(1)
-	local lookBody, soundBody, popupBody, stanceBody, macrosBody = bodiesById.look, bodiesById.sound, bodiesById.popup, bodiesById.stance, bodiesById.macros
-
-	local popupNote = popupBody:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	popupNote:SetPoint("TOPLEFT", popupBody.heading, "BOTTOMLEFT", 0, -8)
-	popupNote:SetPoint("RIGHT", popupBody, "RIGHT", -12, 0)
-	popupNote:SetJustifyH("LEFT")
-	popupNote:SetWordWrap(true)
-	popupNote:SetText("A test toast stays up while this page is open.")
-	popupBody.note = popupNote
-
-	showIconsCheck = CreateFrame("CheckButton", nil, lookBody, "UICheckButtonTemplate")
-	showIconsCheck:SetSize(26, 26)
-	showIconsCheck:SetPoint("TOPLEFT", lookBody.heading, "BOTTOMLEFT", -4, -16)
-	local showIconsFs = showIconsCheck.Text or showIconsCheck.text
-	if not showIconsFs then
-		showIconsFs = lookBody:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		showIconsCheck.Text = showIconsFs
-	end
-	showIconsFs:ClearAllPoints()
-	showIconsFs:SetPoint("LEFT", showIconsCheck, "RIGHT", 8, 0)
-	showIconsFs:SetText("Show/Hide")
-	showIconsCheck:SetScript("OnClick", function(self)
-		SetEnabled(self:GetChecked() and true or false)
-	end)
-	showIconsCheck:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText("Show/Hide", 1, 1, 1)
-		GameTooltip:AddLine("When checked, the Growl and stance icons show while a pet is out. Unchecked hides them.", nil, nil, nil, true)
-		GameTooltip:Show()
-	end)
-	showIconsCheck:SetScript("OnLeave", GameTooltip_Hide)
-	showIconsCheck.Refresh = function(self)
-		self:SetChecked(EnsureDB().enabled and true or false)
-	end
-	showIconsCheck:SetScript("OnShow", showIconsCheck.Refresh)
-	showIconsCheck:Refresh()
-
-	alphaWrap = MakeSlider(lookBody, "Alpha", 0.2, 1, 0.05, function()
-		return EnsureDB().alpha
-	end, function(v)
-		if IsLockdown() then
-			return
-		end
-		EnsureDB()
-		db.alpha = math.max(0.2, math.min(1, v))
-		Refresh()
-	end)
-	alphaWrap:SetPoint("TOPLEFT", showIconsCheck, "BOTTOMLEFT", 4, -8)
-
-	scaleWrap = MakeSlider(lookBody, "Scale", 0.5, 1.5, 0.05, function()
-		return EnsureDB().scale
-	end, function(v)
-		if IsLockdown() then
-			return
-		end
-		EnsureDB()
-		db.scale = math.max(0.5, math.min(1.5, v))
-		Refresh()
-	end)
-	scaleWrap:SetPoint("TOPLEFT", alphaWrap, "BOTTOMLEFT", 0, -8)
-
-	local soundCb = CreateFrame("CheckButton", nil, soundBody, "UICheckButtonTemplate")
-	soundCb:SetSize(26, 26)
-	soundCb:SetPoint("TOPLEFT", soundBody.heading, "BOTTOMLEFT", -4, -16)
-	local soundFs = soundCb.Text or soundCb.text
-	if not soundFs then
-		soundFs = soundBody:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		soundCb.Text = soundFs
-	end
-	soundFs:ClearAllPoints()
-	soundFs:SetPoint("LEFT", soundCb, "RIGHT", 8, 0)
-	soundFs:SetText("Learn sound")
-	soundCb:SetScript("OnClick", function(self)
-		EnsureDB()
-		db.sound = self:GetChecked() and true or false
-		if soundCb.SyncDrop then
-			soundCb.SyncDrop()
-		end
-	end)
-	soundCb:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText("Learn sound", 1, 1, 1)
-		GameTooltip:AddLine("When checked, plays the sound selected in the list (Default SFX or WoW TTS).", nil, nil, nil, true)
-		GameTooltip:Show()
-	end)
-	soundCb:SetScript("OnLeave", GameTooltip_Hide)
-	soundCb.Refresh = function(self)
-		self:SetChecked(EnsureDB().sound and true or false)
-		if self.SyncDrop then
-			self.SyncDrop()
-		end
-	end
-	soundCb:SetScript("OnShow", soundCb.Refresh)
-
-	local SOUND_KIND_LABEL = { default = "Default", tts = "WoW TTS", [EXT_LEARNED_KIND] = "ext. learned.ogg" }
-	local soundDropLabel = soundBody:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	soundDropLabel:SetPoint("TOPLEFT", soundCb, "BOTTOMLEFT", 4, -10)
-	soundDropLabel:SetText("Sound")
-
-	local function SoundKindText()
-		return SOUND_KIND_LABEL[EnsureDB().soundKind] or SOUND_KIND_LABEL.default
-	end
-
-	local soundDrop
-	local okDrop, dropFrame = pcall(CreateFrame, "DropdownButton", "PAMSoundKindDrop", soundBody, "WowStyle1DropdownTemplate")
-	if okDrop then
-		soundDrop = dropFrame
-	end
-	if soundDrop and soundDrop.SetupMenu then
-		soundDrop:SetPoint("LEFT", soundDropLabel, "RIGHT", 4, 0)
-		soundDrop:SetWidth(160)
-		soundDrop:SetupMenu(function(_, root)
-			EnsureDB()
-			local function IsSelected(kind)
-				return EnsureDB().soundKind == kind
-			end
-			local function SetSelected(kind)
-				EnsureDB()
-				db.soundKind = kind
-			end
-			root:CreateRadio("Default", IsSelected, SetSelected, "default")
-			root:CreateRadio("WoW TTS", IsSelected, SetSelected, "tts")
-			if HasExtLearnedOgg() then
-				root:CreateRadio("ext. learned.ogg", IsSelected, SetSelected, EXT_LEARNED_KIND)
-			end
-		end)
-		soundDrop.Refresh = function(self)
-			if self.SetDefaultText then
-				self:SetDefaultText(SoundKindText())
-			end
-		end
-	elseif UIDropDownMenu_Initialize then
-		soundDrop = CreateFrame("Frame", "PAMSoundKindDrop", soundBody, "UIDropDownMenuTemplate")
-		soundDrop:SetPoint("LEFT", soundDropLabel, "RIGHT", -12, -2)
-		UIDropDownMenu_SetWidth(soundDrop, 120)
-		UIDropDownMenu_Initialize(soundDrop, function()
-			EnsureDB()
-			local function AddKind(kind, label)
-				local info = UIDropDownMenu_CreateInfo()
-				info.text = label
-				info.checked = db.soundKind == kind
-				info.func = function()
-					EnsureDB()
-					db.soundKind = kind
-					UIDropDownMenu_SetText(soundDrop, label)
-				end
-				UIDropDownMenu_AddButton(info)
-			end
-			AddKind("default", "Default")
-			AddKind("tts", "WoW TTS")
-			if HasExtLearnedOgg() then
-				AddKind(EXT_LEARNED_KIND, "ext. learned.ogg")
-			end
-		end)
-		soundDrop.Refresh = function()
-			UIDropDownMenu_SetText(soundDrop, SoundKindText())
-		end
-	else
-		soundDrop = CreateFrame("Button", "PAMSoundKindDrop", soundBody, "UIPanelButtonTemplate")
-		soundDrop:SetSize(140, 22)
-		soundDrop:SetPoint("LEFT", soundDropLabel, "RIGHT", 8, 0)
-		soundDrop:SetScript("OnClick", function(self)
-			EnsureDB()
-			if db.soundKind == "default" then
-				db.soundKind = "tts"
-			elseif db.soundKind == "tts" and HasExtLearnedOgg() then
-				db.soundKind = EXT_LEARNED_KIND
-			else
-				db.soundKind = "default"
-			end
-			self:SetText(SoundKindText())
-		end)
-		soundDrop.Refresh = function(self)
-			self:SetText(SoundKindText())
-		end
-	end
-	soundDrop:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText("Learn sound", 1, 1, 1)
-		GameTooltip:AddLine("One at a time. Default: kit SFX. WoW TTS: speaks the line. ext. learned.ogg: file in the addon folder (same as Lueur detection.ogg).", nil, nil, nil, true)
-		GameTooltip:Show()
-	end)
-	soundDrop:SetScript("OnLeave", GameTooltip_Hide)
-	soundDrop:SetScript("OnShow", soundDrop.Refresh)
-	soundDrop:Refresh()
-	soundCb.SyncDrop = function()
-		EnsureDB()
-		local on = db.sound and true or false
-		if soundDrop.SetEnabled then
-			soundDrop:SetEnabled(on)
-		elseif on and soundDrop.Enable then
-			soundDrop:Enable()
-		elseif (not on) and soundDrop.Disable then
-			soundDrop:Disable()
-		end
-		if on then
-			soundDropLabel:SetTextColor(1, 1, 1)
-		else
-			soundDropLabel:SetTextColor(0.5, 0.5, 0.5)
-		end
-	end
-	soundCb:Refresh()
-
-	local popupCb = CreateFrame("CheckButton", nil, popupBody, "UICheckButtonTemplate")
-	popupCb:SetSize(26, 26)
-	popupCb:SetPoint("TOPLEFT", popupBody.note, "BOTTOMLEFT", -4, -12)
-	local popupFs = popupCb.Text or popupCb.text
-	if not popupFs then
-		popupFs = popupBody:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		popupCb.Text = popupFs
-	end
-	popupFs:ClearAllPoints()
-	popupFs:SetPoint("LEFT", popupCb, "RIGHT", 8, 0)
-	popupFs:SetText("Learn popup")
-	popupCb:SetScript("OnClick", function(self)
-		EnsureDB()
-		db.learnPopup = self:GetChecked() and true or false
-		if not db.learnPopup and not learnPopupPreview then
-			HideLearnPopup()
-		end
-	end)
-	popupCb:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText("Learn popup", 1, 1, 1)
-		GameTooltip:AddLine("Shows the chat learn line with the current pet portrait. Click the panel to close. A test toast stays up while this page is open.", nil, nil, nil, true)
-		GameTooltip:Show()
-	end)
-	popupCb:SetScript("OnLeave", GameTooltip_Hide)
-	popupCb.Refresh = function(self)
-		self:SetChecked(EnsureDB().learnPopup and true or false)
-	end
-	popupCb:SetScript("OnShow", popupCb.Refresh)
-	popupCb:Refresh()
-
-	popupScaleWrap = MakeSlider(popupBody, "Scale", 0.5, 1.5, 0.05, function()
-		return EnsureDB().popupScale
-	end, function(v)
-		if IsLockdown() then
-			return
-		end
-		EnsureDB()
-		db.popupScale = math.max(0.5, math.min(1.5, v))
-		ApplyLearnPopupLayout()
-	end)
-	popupScaleWrap:SetPoint("TOPLEFT", popupCb, "BOTTOMLEFT", 4, -8)
-
-	local stanceCheckCb = CreateFrame("CheckButton", nil, stanceBody, "UICheckButtonTemplate")
-	stanceCheckCb:SetSize(26, 26)
-	stanceCheckCb:SetPoint("TOPLEFT", stanceBody.heading, "BOTTOMLEFT", -4, -16)
-	local stanceCheckFs = stanceCheckCb.Text or stanceCheckCb.text
-	if not stanceCheckFs then
-		stanceCheckFs = stanceBody:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		stanceCheckCb.Text = stanceCheckFs
-	end
-	stanceCheckFs:ClearAllPoints()
-	stanceCheckFs:SetPoint("LEFT", stanceCheckCb, "RIGHT", 8, 0)
-	stanceCheckFs:SetText("Aggro Check")
-	stanceCheckCb:SetScript("OnClick", function(self)
-		EnsureDB()
-		db.aggroCheck = self:GetChecked() and true or false
-		if not db.aggroCheck then
-			HideAggroCheck()
-		end
-	end)
-	stanceCheckCb:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText("Aggro Check", 1, 1, 1)
-		GameTooltip:AddLine("When a pet is summoned, revived, or tamed on Assist, ask to switch to Defensive. Ignore waits until the next time the pet comes out. Passive is left alone.", nil, nil, nil, true)
-		GameTooltip:Show()
-	end)
-	stanceCheckCb:SetScript("OnLeave", GameTooltip_Hide)
-	stanceCheckCb.Refresh = function(self)
-		self:SetChecked(EnsureDB().aggroCheck and true or false)
-	end
-	stanceCheckCb:SetScript("OnShow", stanceCheckCb.Refresh)
-	stanceCheckCb:Refresh()
-
-	local lieCb = CreateFrame("CheckButton", nil, stanceBody, "UICheckButtonTemplate")
-	lieCb:SetSize(26, 26)
-	lieCb:SetPoint("TOPLEFT", stanceCheckCb, "BOTTOMLEFT", 0, -8)
-	local lieFs = lieCb.Text or lieCb.text
-	if not lieFs then
-		lieFs = stanceBody:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		lieCb.Text = lieFs
-	end
-	lieFs:ClearAllPoints()
-	lieFs:SetPoint("LEFT", lieCb, "RIGHT", 8, 0)
-	lieFs:SetText("Disable Assist is a lie! tooltip")
-	assistLieCheck, assistLieCheckLabel = lieCb, lieFs
-	lieCb:SetScript("OnClick", function(self)
-		EnsureDB()
-		db.hideAssistLie = self:GetChecked() and true or false
-	end)
-	lieCb:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText("Disable Assist is a lie! tooltip", 1, 1, 1)
-		GameTooltip:AddLine("Hide the red line on the Assist/Aggressive pet stance tooltip.", nil, nil, nil, true)
-		GameTooltip:Show()
-	end)
-	lieCb:SetScript("OnLeave", GameTooltip_Hide)
-	lieCb.Refresh = function(self)
-		EnsureDB()
-		local needed = not db.clientNamesAggressive
-		self:SetChecked(db.hideAssistLie and true or false)
-		if needed then
-			self:Enable()
-			if assistLieCheckLabel then
-				assistLieCheckLabel:SetTextColor(1, 1, 1)
-			end
-		else
-			self:Disable()
-			if assistLieCheckLabel then
-				assistLieCheckLabel:SetTextColor(0.5, 0.5, 0.5)
-			end
-		end
-	end
-	lieCb:SetScript("OnShow", lieCb.Refresh)
-	lieCb:Refresh()
-
-	growlToggleBtn = CreateFrame("Button", GROWL_MACRO_NAME, macrosBody, "UIPanelButtonTemplate")
-	growlToggleBtn:SetSize(160, 24)
-	growlToggleBtn:SetPoint("TOPLEFT", macrosBody.heading, "BOTTOMLEFT", 0, -16)
-	growlToggleBtn:SetText(GROWL_MACRO_NAME)
-	growlToggleBtn:SetScript("OnClick", function()
-		CreateGrowlToggleMacro()
-	end)
-	growlToggleBtn:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText(GROWL_MACRO_NAME, 1, 1, 1)
-		GameTooltip:AddLine("Creates a character macro named Growl Toggle. Bind a key to it to right-click Growl on the pet bar. If the macro already exists, this updates the pet-bar slot. Leave combat first. It will not change while a macro is running.", nil, nil, nil, true)
-		GameTooltip:Show()
-	end)
-	growlToggleBtn:SetScript("OnLeave", GameTooltip_Hide)
-
-	RefreshOptionControls = function()
-		EnsureDB()
-		if showIconsCheck and showIconsCheck.Refresh then
-			showIconsCheck:Refresh()
-		end
-		if alphaWrap and alphaWrap.Refresh then
-			alphaWrap.Refresh()
-		end
-		if scaleWrap and scaleWrap.Refresh then
-			scaleWrap.Refresh()
-		end
-		if soundCb.Refresh then
-			soundCb:Refresh()
-		end
-		if soundDrop and soundDrop.Refresh then
-			soundDrop:Refresh()
-		end
-		if popupCb.Refresh then
-			popupCb:Refresh()
-		end
-		if popupScaleWrap and popupScaleWrap.Refresh then
-			popupScaleWrap.Refresh()
-		end
-		if stanceCheckCb.Refresh then
-			stanceCheckCb:Refresh()
-		end
-		if lieCb.Refresh then
-			lieCb:Refresh()
-		end
-		SetLayoutControlsLocked(IsLockdown())
-		ApplyLearnPopupCombat()
-	end
-	RefreshOptionControls()
-	if C_Timer and C_Timer.After then
-		C_Timer.After(0, RefreshOptionControls)
-	end
-
-	settingsCategory = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
-	if settingsCategory and Settings.RegisterAddOnCategory then
-		Settings.RegisterAddOnCategory(settingsCategory)
-	end
+ns.Print = Print
+ns.IsLockdown = IsLockdown
+ns.Refresh = Refresh
+ns.SetEnabled = SetEnabled
+ns.SetupMinimap = SetupMinimap
+ns.HideAggroCheck = HideAggroCheck
+ns.HideLearnPopup = HideLearnPopup
+ns.ApplyLearnPopupLayout = ApplyLearnPopupLayout
+ns.ApplyLearnPopupCombat = ApplyLearnPopupCombat
+ns.PreviewLearnPopup = PreviewLearnPopup
+ns.EndLearnPopupPreview = EndLearnPopupPreview
+ns.CreateGrowlToggleMacro = CreateGrowlToggleMacro
+ns.HasExtLearnedOgg = HasExtLearnedOgg
+ns.GROWL_MACRO_NAME = GROWL_MACRO_NAME
+ns.IsLearnPopupPreview = function()
+	return learnPopupPreview and true or false
 end
 
 _G.SLASH_PETABILITYMONITOR1 = "/pam"
@@ -2670,8 +2099,16 @@ events:SetScript("OnEvent", function(self, event, ...)
 		if db and db.soundKind == EXT_LEARNED_KIND and extLearnedKnown == false then
 			db.soundKind = "default"
 		end
+		if ns.ProbeExtAggro then
+			ns.ProbeExtAggro()
+		end
+		if db and db.threatAlertExt and ns.HasExtAggroOgg and not ns.HasExtAggroOgg() then
+			db.threatAlertExt = false
+		end
 		SetupMinimap()
-		BuildOptions()
+		if ns.BuildOptions then
+			ns.BuildOptions()
+		end
 		EnsureFrames()
 		EnsureAggroCheck()
 		HookAssistLieTooltip()
@@ -2690,6 +2127,9 @@ events:SetScript("OnEvent", function(self, event, ...)
 		SetupMinimap()
 		EnsureFrames()
 		Refresh()
+		if aggroSwitchBtn then
+			SetAggroSwitchChrome(aggroCheckPanel and aggroCheckPanel:IsShown() and true or false)
+		end
 		ScheduleGrowlMacroScan()
 		if pendingAggroCheck or petComingOut then
 			CheckAggroStance()
