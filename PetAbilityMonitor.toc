@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: |cffaad372Pet Ability Monitor|r
-## Notes: Hunter pet Growl/stance tracker.
+## Notes: Hunter pet Growl, stance, Auto Feed, and threat.
 ## Author: SultonMRP
-## Version: 1.0.1
+## Version: 1.0.2
 ## IconTexture: 457329
 ## SavedVariablesPerCharacter: PetAbilityMonitorDB
 ## OptionalDeps: LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0
@@ -18,3 +18,4 @@ PetAbilityMonitor.lua
 Modules\PetAbilityMonitor_options.lua
 Modules\PetAbilityMonitor_trainer.lua
 Modules\PetAbilityMonitor_threat.lua
+Modules\PetAbilityMonitor_autofeed.lua

@@ -34,7 +34,11 @@ local function IsBeastTrainer()
 		end
 	end
 	local points = ClassTrainerFrame and ClassTrainerFrame.trainingPoints
-	return points and points.IsShown and points:IsShown() and true or false
+	if not (points and points.IsShown) then
+		return false
+	end
+	local ok, shown = pcall(points.IsShown, points)
+	return ok and Readable(shown) and true or false
 end
 
 -- Forever GetTrainerServiceInfo: name, serviceType, texture, reqLevel, serviceSubText

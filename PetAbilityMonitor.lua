@@ -133,6 +133,7 @@ local defaults = {
 	learnPopup = true,
 	popupScale = 1,
 	aggroCheck = false,
+	stanceReport = false,
 	threatWatch = false,
 	threatWatchHideGroup = true,
 	threatShowPlayer = false,
@@ -143,13 +144,19 @@ local defaults = {
 	clientNamesAggressive = false,
 	pos = { x = -178, y = 0 },
 	minimapIcon = { hide = false },
-	optNavOrder = { "look", "sound", "popup", "stance", "threat", "macros" },
+	optNavOrder = { "look", "sound", "popup", "stance", "threat", "autofeed", "macros" },
+	autoFeed = {
+		enabled = true,
+		feedOnYellow = true,
+		sound = true,
+		chat = false,
+	},
 }
 
 local db
 local hunter = false
 local holder, growlIcon, stanceIcon, minimapPlugin, learnPopupFrame
-local aggroCheckPanel, aggroSwitchBtn, pendingAggroCheck, aggroIgnoreOuting
+local aggroCheckPanel, aggroSwitchBtn, pendingAggroCheck, aggroCheckParked
 local CheckAggroStance
 local syncSettleAt = 0
 local SYNC_SETTLE = 0.4
@@ -157,6 +164,14 @@ local petFrameAwaitShow = true
 local petComingOut = false
 local hadPet
 local lastPetFrameSyncAt = 0
+local stableScanGen = 0
+local TAME_BEAST = 1515
+local CALL_PET = 883
+local REVIVE_PET = 982
+local tameChannelOpen
+local tameInterrupted
+local fromNewTame
+local newTameAssumeAssist
 local petFrameWatchTicker
 local petFrameWatchHooked
 local petFrameSeenOpen
@@ -180,16 +195,27 @@ local function Readable(v)
 	return v
 end
 
-local function HasActivePet()
-	if not UnitExists then
+local function UnitFlag(fn, unit)
+	if not fn then
 		return false
 	end
-	local ok, exists = pcall(UnitExists, "pet")
+	local ok, value = pcall(fn, unit)
 	if not ok then
 		return false
 	end
-	exists = Readable(exists)
-	return exists and true or false
+	value = Readable(value)
+	return value and true or false
+end
+
+-- Summoned and alive. Dead corpse still UnitExists("pet"); that is not "out".
+local function HasActivePet()
+	if not UnitFlag(UnitExists, "pet") then
+		return false
+	end
+	if UnitFlag(UnitIsDeadOrGhost, "pet") or UnitFlag(UnitIsDead, "pet") then
+		return false
+	end
+	return true
 end
 
 local function AbilityBaseName(name)
@@ -270,6 +296,9 @@ local function EnsureDB()
 			sv.aggroCheck = defaults.aggroCheck
 		end
 	end
+	if type(sv.stanceReport) ~= "boolean" then
+		sv.stanceReport = defaults.stanceReport
+	end
 	if type(sv.threatWatch) ~= "boolean" then
 		sv.threatWatch = defaults.threatWatch
 	end
@@ -303,6 +332,38 @@ local function EnsureDB()
 	if type(sv.minimapIcon) ~= "table" then
 		sv.minimapIcon = { hide = false }
 	end
+	if type(sv.knownPetNumbers) ~= "table" then
+		sv.knownPetNumbers = {}
+	end
+	if type(sv.autoFeed) ~= "table" then
+		sv.autoFeed = {}
+	end
+	local af = sv.autoFeed
+	local afDef = defaults.autoFeed
+	if type(af.enabled) ~= "boolean" then
+		af.enabled = afDef.enabled
+	end
+	if type(af.feedOnYellow) ~= "boolean" then
+		af.feedOnYellow = afDef.feedOnYellow
+	end
+	if type(af.sound) ~= "boolean" then
+		af.sound = afDef.sound
+	end
+	if type(af.chat) ~= "boolean" then
+		af.chat = afDef.chat
+	end
+	if type(af.blacklist) ~= "table" then
+		af.blacklist = {}
+		local bl = ns.AUTO_FEED_BLACKLIST
+		if type(bl) == "table" then
+			for id in pairs(bl) do
+				af.blacklist[id] = true
+			end
+		end
+	end
+	if type(af.used) ~= "table" then
+		af.used = {}
+	end
 	if ns.NormalizeOptNavOrder then
 		ns.NormalizeOptNavOrder(sv)
 	end
@@ -313,7 +374,18 @@ ns.EnsureDB = EnsureDB
 ns.defaults = defaults
 
 local function Print(msg)
+	msg = Readable(msg)
+	if type(msg) ~= "string" then
+		return
+	end
 	DEFAULT_CHAT_FRAME:AddMessage("|cffaad372Pet Ability Monitor|r: " .. msg)
+end
+
+local function StanceReport(msg)
+	EnsureDB()
+	if db and db.stanceReport then
+		Print(msg)
+	end
 end
 
 local function UnpackPetAction(ok, a, b, c, d, e, f, g)
@@ -323,7 +395,7 @@ local function UnpackPetAction(ok, a, b, c, d, e, f, g)
 	if type(a) == "table" then
 		if canaccesstable then
 			local openOk, open = pcall(canaccesstable, a)
-			if not openOk or not open then
+			if not openOk or (issecretvalue and issecretvalue(open)) or not open then
 				return
 			end
 		end
@@ -576,7 +648,7 @@ local function TableOpen(t)
 	end
 	if canaccesstable then
 		local ok, open = pcall(canaccesstable, t)
-		if not ok or not open then
+		if not ok or (issecretvalue and issecretvalue(open)) or not open then
 			return false
 		end
 	end
@@ -1150,6 +1222,23 @@ local function ScanStanceMap()
 			end
 		end
 	end
+	-- Forever stock bar: 8 Assist, 9 Defensive, 10 Passive (PET_MODE_DEFENSIVEASSIST).
+	if not kind then
+		local function active(i)
+			local _, _, _, isActive = CallPetActionInfo(i)
+			return isActive and true or false
+		end
+		if active(8) then
+			kind, slot = "aggressive", 8
+			found.aggressive = found.aggressive or 8
+		elseif active(9) then
+			kind, slot = "defensive", 9
+			found.defensive = found.defensive or 9
+		elseif active(10) then
+			kind, slot = "passive", 10
+			found.passive = found.passive or 10
+		end
+	end
 	return found, kind, slot
 end
 
@@ -1158,9 +1247,34 @@ local function DefensiveSlot(found)
 	return found.defensive or 9
 end
 
+local function SlotIsActive(i)
+	local _, _, _, isActive = CallPetActionInfo(i)
+	return isActive and true or false
+end
+
+-- 8/9/10 all present and none isActive. New tame does this; client still Assist.
+local function AllStanceSlotsInactive()
+	if not HasActivePet() then
+		return false
+	end
+	local found = select(1, ScanStanceMap())
+	local a, d, p = found.aggressive, found.defensive, found.passive
+	if not (a and d and p) then
+		return false
+	end
+	return not SlotIsActive(a) and not SlotIsActive(d) and not SlotIsActive(p)
+end
+
 local function LiveIsAssist()
 	local _, kind = ScanStanceMap()
-	return kind == "aggressive"
+	if kind == "aggressive" then
+		return true
+	end
+	-- None lit: internally Assist. Aggro Check Switch clicks Defensive.
+	if AllStanceSlotsInactive() or (newTameAssumeAssist and not kind) then
+		return true
+	end
+	return false
 end
 
 local function PetOutStanceReady()
@@ -1168,18 +1282,59 @@ local function PetOutStanceReady()
 		return false
 	end
 	local found, kind, slot = ScanStanceMap()
-	if not kind or not slot then
-		return false
+	if kind and slot and (found.aggressive or found.defensive or found.passive) then
+		newTameAssumeAssist = false
+		return true, found, kind, slot
 	end
-	if not (found.aggressive or found.defensive or found.passive) then
-		return false
+	if AllStanceSlotsInactive() or (newTameAssumeAssist and (found.aggressive or found.defensive or found.passive)) then
+		return true, found, "aggressive", found.aggressive or 8
 	end
-	return true, found, kind, slot
+	return false
 end
 
 local function FindPetStance()
 	local _, kind = ScanStanceMap()
-	return kind or "defensive"
+	if kind then
+		return kind
+	end
+	-- All 8/9/10 inactive: icon Defensive. Lua cannot CastPetAction; Aggro Check Switch clicks 9.
+	return "defensive"
+end
+
+local function StanceChatLabel(kind)
+	if not kind then
+		return "None"
+	end
+	if kind == "passive" then
+		return "Passive"
+	end
+	if kind == "defensive" then
+		return "Defensive"
+	end
+	if kind == "aggressive" then
+		EnsureDB()
+		if db and db.clientNamesAggressive then
+			return "Aggressive"
+		end
+		return "Assist"
+	end
+	return "None"
+end
+
+-- Only after Tame Beast (1515) succeeds. Bar stance is GetPetActionInfo isActive
+-- on PET_MODE_*; GetStablePetInfo has no stance. New tames often have none active.
+local function ReportNewTameStance()
+	if not fromNewTame then
+		return
+	end
+	fromNewTame = false
+	local _, kind = ScanStanceMap()
+	if AllStanceSlotsInactive() or not kind then
+		Print("new tame has no stance")
+		newTameAssumeAssist = true
+		return
+	end
+	Print("new tame is " .. StanceChatLabel(kind))
 end
 
 -- Aggro Check: dialog class 1, Switch class 2. Spec: ui/frame_combat_check.txt
@@ -1277,7 +1432,8 @@ local function HideAggroCheck()
 end
 
 local function IgnoreAggroCheck()
-	aggroIgnoreOuting = true
+	-- Park until login /reload or a successful Call Pet (883). Not the next petOut.
+	aggroCheckParked = true
 	pendingAggroCheck = false
 	HideAggroCheck()
 end
@@ -1413,11 +1569,6 @@ CheckAggroStance = function()
 		return
 	end
 	EnsureDB()
-	if not db.aggroCheck then
-		pendingAggroCheck = false
-		HideAggroCheck()
-		return
-	end
 	if not HasActivePet() then
 		pendingAggroCheck = false
 		HideAggroCheck()
@@ -1428,13 +1579,19 @@ CheckAggroStance = function()
 		pendingAggroCheck = true
 		return
 	end
-	if not LiveIsAssist() then
+	if not db.aggroCheck then
 		pendingAggroCheck = false
 		HideAggroCheck()
 		return
 	end
-	if aggroIgnoreOuting then
+	if aggroCheckParked then
 		pendingAggroCheck = false
+		HideAggroCheck()
+		return
+	end
+	if not LiveIsAssist() then
+		pendingAggroCheck = false
+		HideAggroCheck()
 		return
 	end
 	local now = (GetTime and GetTime()) or 0
@@ -1569,11 +1726,12 @@ local function NotePetFrameHidden()
 	if petFrameSeenOpen then
 		petFrameSeenOpen = false
 	end
-	HideAggroCheck()
+	-- Missing portrait (SUF / tame) is not dismiss. Hide only when the pet is gone.
 	if not HasActivePet() then
+		HideAggroCheck()
 		petComingOut = false
 		petFrameAwaitShow = false
-		aggroIgnoreOuting = false
+		newTameAssumeAssist = false
 	end
 end
 
@@ -1611,6 +1769,9 @@ local function PulsePetFrameWatch()
 		NotePetFrameShown()
 	else
 		NotePetFrameHidden()
+		if HasActivePet() and (petComingOut or pendingAggroCheck) then
+			CheckAggroStance()
+		end
 	end
 end
 
@@ -1689,6 +1850,7 @@ local function HookPetPortraitFrame()
 end
 
 local function StartPetFrameWatch()
+	-- 2026-12-07: outing is HasActivePet (UnitExists pet, not dead), not frame watch.
 	if not petFrameWatchHooked and hooksecurefunc and RegisterUnitWatch then
 		petFrameWatchHooked = true
 		pcall(hooksecurefunc, "RegisterUnitWatch", OnRegisterUnitWatch)
@@ -1700,7 +1862,311 @@ local function StartPetFrameWatch()
 	petFrameWatchTicker = C_Timer.NewTicker(1, PulsePetFrameWatch)
 end
 
-local function SchedulePingSavedStance()
+local function IsPlayerPetEventUnit(unit)
+	unit = Readable(unit)
+	if unit == nil or unit == "" or unit == "player" or unit == "pet" then
+		return true
+	end
+	if type(unit) ~= "string" then
+		return true
+	end
+	if UnitIsUnit then
+		local ok, same = pcall(UnitIsUnit, unit, "player")
+		if ok and Readable(same) then
+			return true
+		end
+		ok, same = pcall(UnitIsUnit, unit, "pet")
+		if ok and Readable(same) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Slot 1 = pet out. Slots 2–3 = stable. Only petNumber is static (not GUID).
+local function SlotPetNumber(slot)
+	if not (C_StableInfo and C_StableInfo.GetStablePetInfo) then
+		return
+	end
+	local ok, info = pcall(C_StableInfo.GetStablePetInfo, slot)
+	if not ok or (issecretvalue and issecretvalue(info)) then
+		return
+	end
+	if type(info) ~= "table" then
+		return
+	end
+	if canaccesstable then
+		local openOk, open = pcall(canaccesstable, info)
+		if not openOk or (issecretvalue and issecretvalue(open)) or not open then
+			return
+		end
+	end
+	return tonumber(Readable(info.petNumber))
+end
+
+local function KnownPetBox()
+	EnsureDB()
+	if type(db.knownPetNumbers) ~= "table" then
+		db.knownPetNumbers = {}
+	end
+	return db.knownPetNumbers
+end
+
+local function SnapshotStableNumbers()
+	local found = {}
+	for slot = 1, 3 do
+		local n = SlotPetNumber(slot)
+		if n then
+			found[n] = true
+		end
+	end
+	return found
+end
+
+local function BoxHasPetNumber(box, n)
+	if box[n] or box[tostring(n)] then
+		return true
+	end
+	return false
+end
+
+local function ConsumeNewStablePets()
+	local box = KnownPetBox()
+	local snap = SnapshotStableNumbers()
+	local hadAny
+	for _ in pairs(box) do
+		hadAny = true
+		break
+	end
+	if not hadAny then
+		for n in pairs(snap) do
+			box[n] = true
+		end
+		return false
+	end
+	local added
+	for n in pairs(snap) do
+		if not BoxHasPetNumber(box, n) then
+			box[n] = true
+			added = true
+		end
+	end
+	return added and true or false
+end
+
+local function BeginPetOuting()
+	petComingOut = true
+	petFrameAwaitShow = true
+	syncSettleAt = 0
+	hadPet = true
+	CheckAggroStance()
+end
+
+local function SeedKnownPetNumbers()
+	local box = KnownPetBox()
+	local snap = SnapshotStableNumbers()
+	for n in pairs(snap) do
+		box[n] = true
+	end
+end
+
+-- Successful Tame Beast (1515): wait 1s, then scan stable petNumber and Aggro Check.
+local function ScheduleNewStableAggro()
+	if not hunter then
+		return
+	end
+	stableScanGen = stableScanGen + 1
+	local gen = stableScanGen
+	local function AfterTameLanded()
+		ConsumeNewStablePets()
+		if not HasActivePet() and not SlotPetNumber(1) then
+			return false
+		end
+		Print("new pet detected")
+		StanceReport("Detecting pets stance")
+		fromNewTame = true
+		ReportNewTameStance()
+		-- Aggro Check popup is separate. Parked Ignore stays until Call Pet / reload.
+		petComingOut = true
+		petFrameAwaitShow = true
+		hadPet = true
+		syncSettleAt = (GetTime and GetTime() or 0) - SYNC_SETTLE
+		CheckAggroStance()
+		return true
+	end
+	if not (C_Timer and C_Timer.After) then
+		AfterTameLanded()
+		return
+	end
+	C_Timer.After(1, function()
+		if gen ~= stableScanGen then
+			return
+		end
+		if AfterTameLanded() then
+			return
+		end
+		-- Pet number can lag past 1s; one more look.
+		C_Timer.After(1, function()
+			if gen ~= stableScanGen then
+				return
+			end
+			AfterTameLanded()
+		end)
+	end)
+end
+
+local function TameBeastName()
+	if C_Spell and C_Spell.GetSpellName then
+		local ok, name = pcall(C_Spell.GetSpellName, TAME_BEAST)
+		name = ok and Readable(name)
+		if type(name) == "string" and name ~= "" then
+			return name
+		end
+	end
+	if GetSpellInfo then
+		local name = Readable(GetSpellInfo(TAME_BEAST))
+		if type(name) == "string" and name ~= "" then
+			return name
+		end
+	end
+	return "Tame Beast"
+end
+
+local function ValueIsTameBeast(v)
+	v = Readable(v)
+	if tonumber(v) == TAME_BEAST then
+		return true
+	end
+	if type(v) ~= "string" then
+		return false
+	end
+	local s = strlower(strtrim(v))
+	return s == "tame beast" or s == strlower(TameBeastName())
+end
+
+local function CastIsTameBeast(unit, ...)
+	if ValueIsTameBeast(unit) then
+		return true
+	end
+	local n = select("#", ...)
+	local saw
+	for i = 1, n do
+		if ValueIsTameBeast(select(i, ...)) then
+			saw = true
+			break
+		end
+	end
+	if not saw then
+		return false
+	end
+	unit = Readable(unit)
+	if type(unit) == "string" and unit ~= "" and unit ~= "player" then
+		return false
+	end
+	return true
+end
+
+local function SpellNameById(id, fallback)
+	if C_Spell and C_Spell.GetSpellName then
+		local ok, name = pcall(C_Spell.GetSpellName, id)
+		name = ok and Readable(name)
+		if type(name) == "string" and name ~= "" then
+			return name
+		end
+	end
+	if GetSpellInfo then
+		local name = Readable(GetSpellInfo(id))
+		if type(name) == "string" and name ~= "" then
+			return name
+		end
+	end
+	return fallback
+end
+
+local function ValueIsCallOrRevive(v)
+	v = Readable(v)
+	local id = tonumber(v)
+	if id == CALL_PET or id == REVIVE_PET then
+		return true
+	end
+	if type(v) ~= "string" then
+		return false
+	end
+	local s = strlower(strtrim(v))
+	if s == "call pet" or s == "revive pet" then
+		return true
+	end
+	if s == strlower(SpellNameById(CALL_PET, "Call Pet")) then
+		return true
+	end
+	if s == strlower(SpellNameById(REVIVE_PET, "Revive Pet")) then
+		return true
+	end
+	return false
+end
+
+local function CastIsCallOrRevive(unit, ...)
+	if ValueIsCallOrRevive(unit) then
+		return true
+	end
+	local n = select("#", ...)
+	local saw
+	for i = 1, n do
+		if ValueIsCallOrRevive(select(i, ...)) then
+			saw = true
+			break
+		end
+	end
+	if not saw then
+		return false
+	end
+	unit = Readable(unit)
+	if type(unit) == "string" and unit ~= "" and unit ~= "player" then
+		return false
+	end
+	return true
+end
+
+local function NoteCallOrReviveSuccess()
+	StanceReport("Detecting pets stance")
+	aggroCheckParked = false
+	syncSettleAt = 0
+	petComingOut = true
+	pendingAggroCheck = true
+	if HasActivePet() then
+		hadPet = true
+	end
+	CheckAggroStance()
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0.4, CheckAggroStance)
+	end
+end
+
+local function PlayerChannelingTame()
+	if not UnitChannelInfo then
+		return false
+	end
+	local ok, name, _, _, _, _, _, _, spellId = pcall(UnitChannelInfo, "player")
+	if not ok then
+		return false
+	end
+	if tonumber(Readable(spellId)) == TAME_BEAST then
+		return true
+	end
+	name = Readable(name)
+	if type(name) == "string" and strlower(name) == strlower(TameBeastName()) then
+		return true
+	end
+	return false
+end
+
+local function NoteTameBeastSuccess()
+	tameChannelOpen = false
+	tameInterrupted = false
+	ScheduleNewStableAggro()
+end
+
+local function NotePetRoster()
 	if not hunter then
 		return
 	end
@@ -1712,10 +2178,17 @@ local function SchedulePingSavedStance()
 		return
 	end
 	if not hadPet then
-		petComingOut = true
-		petFrameAwaitShow = true
+		BeginPetOuting()
+		return
 	end
 	hadPet = true
+	if pendingAggroCheck or petComingOut then
+		CheckAggroStance()
+	end
+end
+
+local function SchedulePingSavedStance()
+	NotePetRoster()
 end
 
 local function HolderOffset()
@@ -2018,14 +2491,48 @@ _G.SlashCmdList.PETABILITYMONITOR = function(msg)
 		Print("Hunters only.")
 		return
 	end
-	msg = strtrim(strlower(msg or ""))
+	msg = Readable(msg)
+	if type(msg) ~= "string" then
+		msg = ""
+	end
+	msg = strtrim(strlower(msg))
 	EnsureDB()
 	if msg == "" or msg == "options" then
 		OpenOptions()
 		return
 	end
 	if msg == "help" then
-		Print("/pam  (options)  |  show | hide | lock | unlock | sound")
+		Print("/pam  (options)  |  show | hide | lock | unlock | sound | stance | feed")
+		return
+	end
+	if msg == "stance" then
+		local n, name, family
+		if C_StableInfo and C_StableInfo.GetStablePetInfo then
+			local ok, info = pcall(C_StableInfo.GetStablePetInfo, 1)
+			if ok and type(info) == "table" then
+				n = tonumber(Readable(info.petNumber))
+				name = Readable(info.name)
+				family = Readable(info.familyName or info.family)
+			end
+		end
+		local petOut = "no"
+		if UnitFlag(UnitExists, "pet") then
+			if UnitFlag(UnitIsDeadOrGhost, "pet") or UnitFlag(UnitIsDead, "pet") then
+				petOut = "dead"
+			else
+				petOut = "yes"
+			end
+		end
+		Print(string.format("slot1 petNumber=%s name=%s family=%s petOut=%s", tostring(n or "-"), tostring(name or "-"), tostring(family or "-"), petOut))
+		local _, kind, slot = ScanStanceMap()
+		Print(string.format("slot1 stance=%s kind=%s barSlot=%s", StanceChatLabel(kind), tostring(kind or "-"), tostring(slot or "-")))
+		if AllStanceSlotsInactive() then
+			Print("8/9/10 all inactive → fallback Defensive (icon); Aggro Check Switch clicks bar 9")
+		end
+		for i = 8, 10 do
+			local aName, _, isToken, isActive = CallPetActionInfo(i)
+			Print(string.format("bar %d name=%s token=%s active=%s kind=%s", i, tostring(aName or "-"), tostring(isToken), tostring(isActive), tostring(StanceKind(aName, isToken) or "-")))
+		end
 		return
 	end
 	if msg == "sound" then
@@ -2060,7 +2567,13 @@ _G.SlashCmdList.PETABILITYMONITOR = function(msg)
 		end
 		return
 	end
-	Print("/pam  (options)  |  show | hide | lock | unlock | sound")
+	if msg == "feed" then
+		if ns.AutoFeedOpenSnack then
+			ns.AutoFeedOpenSnack()
+		end
+		return
+	end
+	Print("/pam  (options)  |  show | hide | lock | unlock | sound | stance | feed")
 end
 
 local events = CreateFrame("Frame")
@@ -2094,7 +2607,13 @@ events:SetScript("OnEvent", function(self, event, ...)
 		pcall(self.RegisterEvent, self, "PET_STABLE_UPDATE")
 		pcall(self.RegisterEvent, self, "PET_STABLE_CLOSED")
 		pcall(self.RegisterEvent, self, "PET_STABLE_SHOW")
+		pcall(self.RegisterEvent, self, "UNIT_SPELLCAST_SUCCEEDED")
+		pcall(self.RegisterEvent, self, "UNIT_SPELLCAST_INTERRUPTED")
+		pcall(self.RegisterEvent, self, "UNIT_SPELLCAST_FAILED")
+		pcall(self.RegisterEvent, self, "UNIT_SPELLCAST_CHANNEL_START")
+		pcall(self.RegisterEvent, self, "UNIT_SPELLCAST_CHANNEL_STOP")
 		EnsureDB()
+		SeedKnownPetNumbers()
 		ProbeExtLearned()
 		if db and db.soundKind == EXT_LEARNED_KIND and extLearnedKnown == false then
 			db.soundKind = "default"
@@ -2112,7 +2631,6 @@ events:SetScript("OnEvent", function(self, event, ...)
 		EnsureFrames()
 		EnsureAggroCheck()
 		HookAssistLieTooltip()
-		StartPetFrameWatch()
 		DetectClientNamesAggressive()
 		Refresh()
 		ScheduleGrowlMacroScan()
@@ -2137,33 +2655,59 @@ events:SetScript("OnEvent", function(self, event, ...)
 	elseif event == "PET_BAR_UPDATE" then
 		Refresh()
 		SyncGrowlMacro()
+		if pendingAggroCheck or petComingOut then
+			CheckAggroStance()
+		elseif HasActivePet() and not hadPet then
+			NotePetRoster()
+		end
 	elseif event == "UNIT_PET" then
 		local unit = ...
-		if unit == "player" or unit == "pet" then
+		if IsPlayerPetEventUnit(unit) then
 			Refresh()
 			ScheduleGrowlMacroScan()
-			local out = HasActivePet()
-			if out and not hadPet then
-				SchedulePingSavedStance()
-			elseif not out then
-				hadPet = false
-				petComingOut = false
-				petFrameAwaitShow = false
-				NotePetFrameHidden()
-			end
+			NotePetRoster()
 		end
-	elseif event == "PET_STABLE_UPDATE" or event == "PET_STABLE_CLOSED" or event == "PET_STABLE_SHOW" then
-		HideAggroCheck()
+	elseif event == "PET_STABLE_UPDATE" then
+		-- Tame writes the stable. Do not HideAggroCheck here — that ate the popup.
 		ScheduleGrowlMacroScan()
-		if HasActivePet() then
-			hadPet = false
-			SchedulePingSavedStance()
-		else
+		NotePetRoster()
+	elseif event == "PET_STABLE_CLOSED" or event == "PET_STABLE_SHOW" then
+		ScheduleGrowlMacroScan()
+		if not HasActivePet() then
 			hadPet = false
 			petComingOut = false
 			petFrameAwaitShow = false
 			NotePetFrameHidden()
 		end
+	elseif event == "UNIT_SPELLCAST_CHANNEL_START" then
+		if CastIsTameBeast(...) then
+			tameChannelOpen = true
+			tameInterrupted = false
+		end
+	elseif event == "UNIT_SPELLCAST_INTERRUPTED" or event == "UNIT_SPELLCAST_FAILED" then
+		if CastIsTameBeast(...) then
+			tameInterrupted = true
+			tameChannelOpen = false
+		end
+	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+		if CastIsCallOrRevive(...) then
+			NoteCallOrReviveSuccess()
+		end
+		-- Channeled Tame Beast often fires SUCCEEDED at channel start. Finish only when the channel is done.
+		if CastIsTameBeast(...) then
+			if PlayerChannelingTame() then
+				tameChannelOpen = true
+				tameInterrupted = false
+			elseif not tameInterrupted then
+				NoteTameBeastSuccess()
+			end
+		end
+	elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" then
+		if not tameInterrupted and (tameChannelOpen or CastIsTameBeast(...)) then
+			NoteTameBeastSuccess()
+		end
+		tameChannelOpen = false
+		tameInterrupted = false
 	elseif event == "CHAT_MSG_SYSTEM" then
 		OnSystemMessage(...)
 	end

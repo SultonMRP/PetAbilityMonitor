@@ -8,6 +8,7 @@ local OPT_NAV_CATALOG = {
 	{ id = "popup", title = "Pop-up", blurb = "Learn toast. Scale resizes from center." },
 	{ id = "stance", title = "Stance", blurb = "Aggro Check when a pet comes out on Assist, and the Assist tooltip." },
 	{ id = "threat", title = "Threat", blurb = "Combat percent left of Growl: how far ahead the pet is of you." },
+	{ id = "autofeed", title = "Auto Feed", blurb = "Hunger popup with a Feed button. Disable Auto Feed Pet if both addons are loaded." },
 	{ id = "macros", title = "Macros", blurb = "Character macro to toggle Growl autocast. Bind it yourself." },
 }
 
@@ -87,6 +88,16 @@ function ns.LockOptionControls(locked)
 			end
 		elseif btn.Enable then
 			btn:Enable()
+		end
+	end
+	local reset = opt.autoFeedResetBtn
+	if reset then
+		if locked then
+			if reset.Disable then
+				reset:Disable()
+			end
+		elseif reset.Enable then
+			reset:Enable()
 		end
 	end
 end
@@ -255,6 +266,7 @@ function ns.RefreshOptionControls()
 		opt.popupScaleWrap.Refresh()
 	end
 	bump(opt.stanceCheckCb)
+	bump(opt.stanceReportCb)
 	bump(opt.assistLieCheck)
 	bump(opt.threatCb)
 	bump(opt.threatGroupCb)
@@ -264,6 +276,10 @@ function ns.RefreshOptionControls()
 	if opt.threatAlphaWrap and opt.threatAlphaWrap.Refresh then
 		opt.threatAlphaWrap.Refresh()
 	end
+	bump(opt.autoFeedCb)
+	bump(opt.autoFeedYellowCb)
+	bump(opt.autoFeedSoundCb)
+	bump(opt.autoFeedChatCb)
 	ns.LockOptionControls(Locked())
 	if ns.ApplyLearnPopupCombat then
 		ns.ApplyLearnPopupCombat()
@@ -480,13 +496,24 @@ local function FillStance(body)
 			ns.HideAggroCheck()
 		end
 	end)
-	Tip(aggro, "Aggro Check", "When a pet is summoned, revived, or tamed on Assist, ask to switch to Defensive. Ignore waits until the next time the pet comes out. Passive is left alone.")
+	Tip(aggro, "Aggro Check", "When a pet is summoned or revived on Assist, ask to switch to Defensive. After Tame Beast finishes, waits one second, checks the stable for a new pet, then asks. Ignore parks this until you log in, /reload, Call Pet, or Revive Pet. Passive is left alone.")
 	aggro.Refresh = function(self)
 		self:SetChecked(DB().aggroCheck and true or false)
 	end
 	aggro:SetScript("OnShow", aggro.Refresh)
 	aggro:Refresh()
-	local lie = MakeCheck(body, "Disable Assist is a lie! tooltip", aggro)
+	local report = MakeCheck(body, "Stance report", aggro)
+	opt.stanceReportCb = report
+	report:SetScript("OnClick", function(self)
+		DB().stanceReport = self:GetChecked() and true or false
+	end)
+	Tip(report, "Stance report", "Prints Detecting pets stance in chat when Aggro Check runs after Call Pet, Revive Pet, or a new tame. Off stays quiet.")
+	report.Refresh = function(self)
+		self:SetChecked(DB().stanceReport and true or false)
+	end
+	report:SetScript("OnShow", report.Refresh)
+	report:Refresh()
+	local lie = MakeCheck(body, "Disable Assist is a lie! tooltip", report)
 	opt.assistLieCheck = lie
 	opt.assistLieCheckLabel = lie.label
 	lie:SetScript("OnClick", function(self)
@@ -616,6 +643,92 @@ local function FillThreat(body)
 	opt.threatAlphaWrap = alpha
 end
 
+local function AF()
+	local sv = DB()
+	if type(sv) ~= "table" then
+		return {}
+	end
+	if type(sv.autoFeed) ~= "table" then
+		sv.autoFeed = {}
+	end
+	return sv.autoFeed
+end
+
+local function FillAutoFeed(body)
+	local enable = MakeCheck(body, "Enable Auto Feed")
+	opt.autoFeedCb = enable
+	enable:SetScript("OnClick", function(self)
+		AF().enabled = self:GetChecked() and true or false
+		if ns.AutoFeedRefresh then
+			ns.AutoFeedRefresh()
+		end
+	end)
+	Tip(enable, "Enable Auto Feed", "Shows a hunger popup when the pet needs food. Click Feed on a food in the list. /pam feed opens the list any time as a snack; feeding still waits out Feed Pet Effect. Off keeps the pet as it is. If Auto Feed Pet is also loaded, disable that addon so you do not get two popups.")
+	enable.Refresh = function(self)
+		self:SetChecked(AF().enabled and true or false)
+	end
+	enable:SetScript("OnShow", enable.Refresh)
+	enable:Refresh()
+	local yellow = MakeCheck(body, "Show popup when pet is content (yellow)", enable)
+	opt.autoFeedYellowCb = yellow
+	yellow:SetScript("OnClick", function(self)
+		AF().feedOnYellow = self:GetChecked() and true or false
+		if ns.AutoFeedRefresh then
+			ns.AutoFeedRefresh()
+		end
+	end)
+	Tip(yellow, "Show popup when pet is content (yellow)", "Also pops when the pet is content, not only unhappy. Off waits until the pet is unhappy.")
+	yellow.Refresh = function(self)
+		self:SetChecked(AF().feedOnYellow and true or false)
+	end
+	yellow:SetScript("OnShow", yellow.Refresh)
+	yellow:Refresh()
+	local sound = MakeCheck(body, "Play sound when popup appears", yellow)
+	opt.autoFeedSoundCb = sound
+	sound:SetScript("OnClick", function(self)
+		AF().sound = self:GetChecked() and true or false
+	end)
+	Tip(sound, "Play sound when popup appears", "Plays feednow.mp3 when the hunger popup opens. Off is silent.")
+	sound.Refresh = function(self)
+		self:SetChecked(AF().sound and true or false)
+	end
+	sound:SetScript("OnShow", sound.Refresh)
+	sound:Refresh()
+	local chat = MakeCheck(body, "Chat messages", sound)
+	opt.autoFeedChatCb = chat
+	chat:SetScript("OnClick", function(self)
+		AF().chat = self:GetChecked() and true or false
+	end)
+	Tip(chat, "Chat messages", "Prints a line in chat when the hunger popup opens. Off stays quiet.")
+	chat.Refresh = function(self)
+		self:SetChecked(AF().chat and true or false)
+	end
+	chat:SetScript("OnShow", chat.Refresh)
+	chat:Refresh()
+	local bl = CreateFrame("Button", nil, body, "UIPanelButtonTemplate")
+	bl:SetSize(140, 24)
+	bl:SetPoint("TOPLEFT", chat, "BOTTOMLEFT", 4, -12)
+	bl:SetText("Blacklist…")
+	bl:SetScript("OnClick", function()
+		if ns.AutoFeedToggleBlacklist then
+			ns.AutoFeedToggleBlacklist()
+		end
+	end)
+	Tip(bl, "Blacklist…", "Opens a list of pet food in bags and foods you never want the popup to offer. Select a bag item and add it, or select a blacklisted item and remove it.")
+	opt.autoFeedBlBtn = bl
+	local reset = CreateFrame("Button", nil, body, "UIPanelButtonTemplate")
+	reset:SetSize(160, 24)
+	reset:SetPoint("LEFT", bl, "RIGHT", 8, 0)
+	reset:SetText("Reset hunger popup")
+	reset:SetScript("OnClick", function()
+		if ns.AutoFeedResetPosition then
+			ns.AutoFeedResetPosition()
+		end
+	end)
+	Tip(reset, "Reset hunger popup", "Moves the hunger popup back to the center of the screen. Leave combat first.")
+	opt.autoFeedResetBtn = reset
+end
+
 local function FillMacros(body)
 	local name = ns.GROWL_MACRO_NAME or "Growl Toggle"
 	local btn = CreateFrame("Button", name, body, "UIPanelButtonTemplate")
@@ -641,6 +754,7 @@ local function CopyShipped(sv, src)
 	sv.learnPopup = src.learnPopup
 	sv.popupScale = src.popupScale
 	sv.aggroCheck = src.aggroCheck
+	sv.stanceReport = src.stanceReport
 	sv.threatWatch = src.threatWatch
 	sv.threatWatchHideGroup = src.threatWatchHideGroup
 	sv.threatShowPlayer = src.threatShowPlayer
@@ -653,6 +767,22 @@ local function CopyShipped(sv, src)
 		sv.minimapIcon = { hide = false }
 	else
 		sv.minimapIcon.hide = src.minimapIcon.hide
+	end
+	local srcAF = src.autoFeed or {}
+	sv.autoFeed = {
+		enabled = srcAF.enabled,
+		feedOnYellow = srcAF.feedOnYellow,
+		sound = srcAF.sound,
+		chat = srcAF.chat,
+		pos = nil,
+		used = {},
+		blacklist = {},
+	}
+	local bl = ns.AUTO_FEED_BLACKLIST
+	if type(bl) == "table" then
+		for id in pairs(bl) do
+			sv.autoFeed.blacklist[id] = true
+		end
 	end
 	sv.optNavOrder = {}
 	for i = 1, #src.optNavOrder do
@@ -819,6 +949,7 @@ function ns.BuildOptions()
 	FillPopup(bodiesById.popup)
 	FillStance(bodiesById.stance)
 	FillThreat(bodiesById.threat)
+	FillAutoFeed(bodiesById.autofeed)
 	FillMacros(bodiesById.macros)
 	ns.RefreshOptionControls()
 	if C_Timer and C_Timer.After then
@@ -882,6 +1013,9 @@ function ns.BuildOptions()
 		end
 		if ns.ThreatApplyAlpha then
 			ns.ThreatApplyAlpha()
+		end
+		if ns.AutoFeedRefresh then
+			ns.AutoFeedRefresh()
 		end
 		ns.RefreshOptionControls()
 		if ns.Print then
