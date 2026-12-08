@@ -1,6 +1,8 @@
--- Beast Training: search on stock ClassTrainerFrame. Enter grays name misses (art only).
+-- Beast Training spell window (5149), not the NPC vendor. Stock ClassTrainerFrame. Enter grays name misses (art only).
 -- Do not call ClassTrainerFrame_Update, BuyTrainerService, SelectTrainerService, SetID, SetDataProvider.
 -- Do not touch ClassTrainerTrainButton.
+
+local ADDON, ns = ...
 
 local hunter
 local searchBox

@@ -144,7 +144,7 @@ local defaults = {
 	clientNamesAggressive = false,
 	pos = { x = -178, y = 0 },
 	minimapIcon = { hide = false },
-	optNavOrder = { "look", "sound", "popup", "stance", "threat", "autofeed", "macros" },
+	optNavOrder = { "look", "sound", "popup", "stance", "threat", "autofeed", "beasttrain", "macros" },
 	autoFeed = {
 		enabled = true,
 		feedOnYellow = true,
@@ -329,6 +329,7 @@ local function EnsureDB()
 	if type(sv.clientNamesAggressive) ~= "boolean" then
 		sv.clientNamesAggressive = defaults.clientNamesAggressive
 	end
+	sv.beastTrainFilter = nil
 	if type(sv.minimapIcon) ~= "table" then
 		sv.minimapIcon = { hide = false }
 	end

@@ -2,7 +2,7 @@
 ## Title: |cffaad372Pet Ability Monitor|r
 ## Notes: Hunter pet Growl, stance, Auto Feed, and threat.
 ## Author: SultonMRP
-## Version: 1.0.2
+## Version: 1.0.3
 ## IconTexture: 457329
 ## SavedVariablesPerCharacter: PetAbilityMonitorDB
 ## OptionalDeps: LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0

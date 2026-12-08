@@ -9,6 +9,7 @@ local OPT_NAV_CATALOG = {
 	{ id = "stance", title = "Stance", blurb = "Aggro Check when a pet comes out on Assist, and the Assist tooltip." },
 	{ id = "threat", title = "Threat", blurb = "Combat percent left of Growl: how far ahead the pet is of you." },
 	{ id = "autofeed", title = "Auto Feed", blurb = "Hunger popup with a Feed button. Disable Auto Feed Pet if both addons are loaded." },
+	{ id = "beasttrain", title = "Beast Training", blurb = "Search on the Beast Training spell window." },
 	{ id = "macros", title = "Macros", blurb = "Character macro to toggle Growl autocast. Bind it yourself." },
 }
 
