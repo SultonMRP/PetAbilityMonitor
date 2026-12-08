@@ -64,6 +64,8 @@ local selectedBl
 local bagRows, blRows = {}, {}
 local bagScrollChild, blScrollChild
 local queryTip
+local afpWarn
+local pendingAfpWarn
 local HidePopup, WatchEatEnd, Schedule
 
 local function AF()
@@ -1097,9 +1099,112 @@ local function MakeWindow(name, width, height, title)
 	frame.title = text
 	local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
 	close:SetPoint("TOPRIGHT", 2, 2)
+	frame.close = close
 	frame:Hide()
 	tinsert(UISpecialFrames, name)
 	return frame
+end
+
+local function AddOnIsLoaded(name)
+	if C_AddOns and C_AddOns.IsAddOnLoaded then
+		local ok, v = pcall(C_AddOns.IsAddOnLoaded, name)
+		if ok then
+			return PublicBool(v)
+		end
+	end
+	if IsAddOnLoaded then
+		local ok, v = pcall(IsAddOnLoaded, name)
+		if ok then
+			return PublicBool(v)
+		end
+	end
+	return false
+end
+
+local function ShowAfpWarn()
+	if not afpWarn then
+		local f = MakeWindow("PAMAutoFeedPetWarn", 340, 168, "Pet Ability Monitor")
+		if f.close then
+			f.close:Hide()
+		end
+		if f.title then
+			f.title:ClearAllPoints()
+			f.title:SetWidth(308)
+			f.title:SetPoint("TOP", f, "TOP", 0, -12)
+			f.title:SetText("Pet Ability Monitor")
+			f.title:SetJustifyH("CENTER")
+		end
+		local function line(y, text)
+			local fs = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+			fs:SetWidth(308)
+			fs:SetHeight(18)
+			fs:SetPoint("TOP", f, "TOP", 0, y)
+			fs:SetText(text)
+			fs:SetJustifyH("CENTER")
+			fs:SetJustifyV("MIDDLE")
+			return fs
+		end
+		line(-44, "Auto Feed Pet enabled")
+		line(-68, "Addon incorporated into")
+		line(-92, "Pet Ability Monitor please disable")
+		local ok = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+		ok:SetSize(80, 24)
+		ok:SetPoint("BOTTOM", 0, 16)
+		ok:SetText("OK")
+		ok:SetScript("OnClick", function()
+			f:Hide()
+		end)
+		afpWarn = f
+	end
+	pendingAfpWarn = false
+	afpWarn:Show()
+end
+
+local function DisableStandaloneAutoFeedPet()
+	local d
+	if type(AutoFeedPet) == "table" and AutoFeedPet.GetDB then
+		d = AutoFeedPet.GetDB()
+	end
+	if type(d) ~= "table" then
+		d = _G.AutoFeedPetDB
+	end
+	if type(d) ~= "table" then
+		_G.AutoFeedPetDB = {}
+		d = _G.AutoFeedPetDB
+	end
+	d.enabled = false
+	if type(AutoFeedPet) == "table" and AutoFeedPet.RefreshHunger then
+		pcall(AutoFeedPet.RefreshHunger)
+	end
+end
+
+local function WarnIfAutoFeedPet()
+	if not hunter then
+		return
+	end
+	if not AddOnIsLoaded("AutoFeedPet") then
+		return
+	end
+	local d
+	if type(AutoFeedPet) == "table" and AutoFeedPet.GetDB then
+		d = AutoFeedPet.GetDB()
+	end
+	if type(d) ~= "table" then
+		d = _G.AutoFeedPetDB
+	end
+	local on = true
+	if type(d) == "table" and d.enabled == false then
+		on = false
+	end
+	if not on then
+		return
+	end
+	DisableStandaloneAutoFeedPet()
+	if Locked() then
+		pendingAfpWarn = true
+		return
+	end
+	ShowAfpWarn()
 end
 
 local function ClearRows(list)
@@ -1413,6 +1518,11 @@ ev:SetScript("OnEvent", function(_, event, arg1)
 		if not regenCombat then
 			Schedule(1)
 		end
+		if C_Timer and C_Timer.After then
+			C_Timer.After(1.5, WarnIfAutoFeedPet)
+		else
+			WarnIfAutoFeedPet()
+		end
 		return
 	end
 	if not hunter then
@@ -1425,6 +1535,9 @@ ev:SetScript("OnEvent", function(_, event, arg1)
 	end
 	if event == "PLAYER_REGEN_ENABLED" then
 		AfterCombatHungerCheck()
+		if pendingAfpWarn then
+			ShowAfpWarn()
+		end
 		return
 	end
 	if event == "UNIT_AURA" then
