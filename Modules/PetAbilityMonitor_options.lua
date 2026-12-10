@@ -10,6 +10,7 @@ local OPT_NAV_CATALOG = {
 	{ id = "threat", title = "Threat", blurb = "Combat percent left of Growl: how far ahead the pet is of you." },
 	{ id = "autofeed", title = "Auto Feed", blurb = "Hunger popup with a Feed button. Disable Auto Feed Pet if both addons are loaded." },
 	{ id = "beasttrain", title = "Beast Training", blurb = "Search on the Beast Training spell window." },
+	{ id = "flyout", title = "Tracker Selector", blurb = "Put Tracker Selector on a bar. Left-click uses the selected Track. Right-click opens the list. Shift-right-click keeps the list open until you right-click the bar icon again. Remove it from the bar when you do not want it." },
 	{ id = "macros", title = "Macros", blurb = "Character macro to toggle Growl autocast. Bind it yourself." },
 }
 
@@ -99,6 +100,16 @@ function ns.LockOptionControls(locked)
 			end
 		elseif reset.Enable then
 			reset:Enable()
+		end
+	end
+	local place = opt.trackingFlyoutPlaceBtn
+	if place then
+		if locked then
+			if place.Disable then
+				place:Disable()
+			end
+		elseif place.Enable then
+			place:Enable()
 		end
 	end
 end
@@ -730,6 +741,20 @@ local function FillAutoFeed(body)
 	opt.autoFeedResetBtn = reset
 end
 
+local function FillFlyout(body)
+	local place = CreateFrame("Button", nil, body, "UIPanelButtonTemplate")
+	place:SetSize(180, 24)
+	place:SetPoint("TOPLEFT", body.heading, "BOTTOMLEFT", 0, -16)
+	place:SetText("Put on action bar")
+	place:SetScript("OnClick", function()
+		if ns.PickupTrackingFlyout then
+			ns.PickupTrackingFlyout()
+		end
+	end)
+	Tip(place, "Put on action bar", "Picks up Tracker Selector for your bar. Drop it on a slot. Left-click uses the selected Track. Right-click opens the list. Shift-right-click keeps the list open; right-click the bar icon again to close it. Right-click a Track in the list to select it. Same Track again turns it off. Drag it off the bar when you do not want it. Leave combat first.")
+	opt.trackingFlyoutPlaceBtn = place
+end
+
 local function FillMacros(body)
 	local name = ns.GROWL_MACRO_NAME or "Growl Toggle"
 	local btn = CreateFrame("Button", name, body, "UIPanelButtonTemplate")
@@ -951,6 +976,7 @@ function ns.BuildOptions()
 	FillStance(bodiesById.stance)
 	FillThreat(bodiesById.threat)
 	FillAutoFeed(bodiesById.autofeed)
+	FillFlyout(bodiesById.flyout)
 	FillMacros(bodiesById.macros)
 	ns.RefreshOptionControls()
 	if C_Timer and C_Timer.After then
@@ -1017,6 +1043,9 @@ function ns.BuildOptions()
 		end
 		if ns.AutoFeedRefresh then
 			ns.AutoFeedRefresh()
+		end
+		if ns.ApplyTrackingFlyout then
+			ns.ApplyTrackingFlyout()
 		end
 		ns.RefreshOptionControls()
 		if ns.Print then
